@@ -28,14 +28,31 @@ const PERFORMANCE_NOTE_RE = new RegExp(`^(?:${[
   'slight change to',
   'building up\\b',
   'slow ending\\b',
-  '(?:drums?|bass|pianos?|guitars?|acoustic|electric|elec|pads?|cymbals?|full sound)\\b',
+  '(?:drums?|bass|pianos?|keys|guitars?|acoustic|electric|elec|pads?|cymbals?|full sound)\\b',
   '(?:go(?:ing)?\\s+(?:louder|to\\s+(?:verse|chorus|bridge|ending))|com(?:e|ing)\\s+in(?:\\s+full)?)(?:$|[,.])',
   '(?:to\\s+)?(?:quiet|loud)(?:er|est)?(?:$|[,.]|\\s+(?:with|at|on|then)\\b)',
   '\\d+\\s*bars?\\b',
-  '(?:start|end)\\s+in\\s+[A-G]\\b',
+  '(?:start|end)\\s+in\\s+[A-G](?:#|b)?m?\\b',
   'intro melody\\b',
   'w/\\s*snares\\b',
+  'for\\s+(?:rpt|repeat)\\b',
+  '\\d+\\s*x\\s+(?:for|then|and)\\b',
+  '(?:then\\s+)?directly\\s+to\\b',
 ].join('|')})`, 'i');
+const SHORT_SECTION_BASES = { pc: "pre-chorus", v: "verse", c: "chorus", b: "bridge", i: "intro", t: "tag", o: "outro", e: "ending" };
+// Separators that only appear between chords, e.g. "D ↔ Bm" or "D – Em".
+const CHORD_SEPARATOR_RE = /[|:–—\-↔↕⇄⇆←→⇒~]/g;
+// A slash chord such as "C/E" is not a "Chorus / Ending" order.
+const SLASH_CHORD_RE = /(?:^|\s)[A-G](?:#|b)?[^\s/]*\/[A-G](?:#|b)?(?=\s|$)/;
+
+function normalizeAccidentals(text) {
+  // PDF text often splits "F♯" into "F ♯".
+  return text.replace(/\s*♯/g, '#').replace(/\s*♭/g, 'b');
+}
+
+function isChordToken(token) {
+  return CHORD_TOKEN_RE.test(token);
+}
 
 function repetitionIn(text) {
   const match = text.match(/(?:^|[\s(\]])x\s*(\d+)(?=$|[\s)\],])/i)
@@ -124,11 +141,12 @@ export function parseSectionLabel(text) {
   let cleaned = bracketed ? bracketed[1].split(',')[0] : inline ? `${inline[1]}${inline[2] || ''}` : source;
   const repeat = repetitionIn(bracketed ? `${cleaned} ${source.slice(bracketed[0].length)}` : cleaned);
   cleaned = cleaned.replace(/\s+(?:x\s*\d+|\d+\s*x)$/i, "");
+  // "V*" or "Chorus*" marks a changed repeat of that part; the lyrics decide whether it becomes an alt group.
+  const starred = cleaned.match(/^(pc|v|c|b|i|t|o|e)(\d*)\*+$/i);
+  if (starred) cleaned = `${SHORT_SECTION_BASES[starred[1].toLowerCase()]}${starred[2]}`;
+  else cleaned = cleaned.replace(/\s*\*+$/, '');
   const short = cleaned.match(/^(pc|v|c|b|i|t|o|e)(\d+)$/i);
-  if (short) {
-    const bases = { pc: "pre-chorus", v: "verse", c: "chorus", b: "bridge", i: "intro", t: "tag", o: "outro", e: "ending" };
-    cleaned = `${bases[short[1].toLowerCase()]}${short[2]}`;
-  }
+  if (short) cleaned = `${SHORT_SECTION_BASES[short[1].toLowerCase()]}${short[2]}`;
   const parsed = baseAndNumber(cleaned);
   if (!parsed) return null;
   return {
@@ -162,14 +180,7 @@ function sequenceTokenToKey(token) {
   return long ? `${long.base}${long.number}${long.variant}` : null;
 }
 
-export function parseSequenceText(text) {
-  const cleaned = text.trim()
-    .replace(/^(?:sequence|option\s*\d+)\s*[:：]\s*/i, "")
-    .replace(/pre-chorus/gi, 'prechorus')
-    .replace(/bridge-tag/gi, 'bridge tag')
-    .replace(/last-bridge/gi, 'last bridge');
-  const rawTokens = cleaned.split(/\s*(?:-|–|—|→|>|,|\/|\|)\s*/).filter(Boolean);
-  if (rawTokens.length < 2) return null;
+function expandSequenceTokens(rawTokens) {
   const expanded = rawTokens.map((token) => {
     let normalizedToken = token.trim().replace(/^quiet\s+/i, "");
     let count = 1;
@@ -187,6 +198,28 @@ export function parseSequenceText(text) {
     return Array.from({ length: count }, () => key);
   });
   return expanded.every(Boolean) ? expanded.flat() : null;
+}
+
+export function parseSequenceText(text) {
+  const cleaned = text.trim()
+    .replace(/^(?:sequence|option\s*\d+)\s*[:：]\s*/i, "")
+    .replace(/pre-chorus/gi, 'prechorus')
+    .replace(/bridge-tag/gi, 'bridge tag')
+    .replace(/last-bridge/gi, 'last bridge')
+    .replace(/\s*[-=]>\s*/g, ' → ');
+  // Slash chords ("C/E") and rhythm bars ("B / / | E / / |") are chord lines, not an order.
+  if (SLASH_CHORD_RE.test(cleaned) || /[-–—→>,/|]\s*[-–—→>,/|]/.test(cleaned)) return null;
+  const rawTokens = cleaned.split(/\s*(?:-|–|—|→|>|,|\/|\|)\s*/).filter(Boolean);
+  if (rawTokens.length >= 2) return expandSequenceTokens(rawTokens);
+
+  // Space-separated order such as "V1  C  V2  C  Interlude B  B C (quiet)".
+  // At least one token must be impossible as a chord so a "C  B  E" chord line never counts.
+  const spaced = cleaned
+    .replace(/\s*\(([^()]*)\)/g, (_, note) => (repetitionIn(note) > 1 ? `x${repetitionIn(note)}` : ''))
+    .split(/\s+/)
+    .filter(Boolean);
+  if (spaced.length < 3 || spaced.every((token) => isChordToken(token))) return null;
+  return expandSequenceTokens(spaced);
 }
 
 function stripOuterSequence(text) {
@@ -222,7 +255,8 @@ function cleanTitle(rawTitle) {
     .replace(/\s+in\s+[A-G](?:#|b)?(?:m)?\s*$/i, "")
     .replace(/\s+/g, " ")
     .trim();
-  return { title: title || rawTitle.trim(), sequence };
+  // The key may sit before an inline order, as in "Never Walk Alone (F) V1-V2-C".
+  return { title: title || rawTitle.trim(), sequence, key: extractKey(titleSource) };
 }
 
 function extractKey(rawTitle) {
@@ -231,19 +265,19 @@ function extractKey(rawTitle) {
 }
 
 export function isChordOnly(text) {
-  const value = text
-    .replace(/\(([^)]*)(?:\)|$)/g, (_, inner) => CHORD_TOKEN_RE.test(inner.trim()) ? ` ${inner} ` : ' ')
+  const value = normalizeAccidentals(text)
+    .replace(/\(([^)]*)(?:\)|$)/g, (_, inner) => isChordToken(inner.trim()) ? ` ${inner} ` : ' ')
     .replace(/\[[^\]]*(?:\]|$)/g, ' ')
     .trim();
   if (!value) return false;
   if (/[가-힣]/.test(value)) return false;
   const tokens = value
-    .replace(/[|:–—-]/g, " ")
+    .replace(CHORD_SEPARATOR_RE, " ")
     .split(/\s+/)
     .map((token) => token.replace(/^[([{]+|[\])},.]+$/g, ""))
     .filter(Boolean);
   if (!tokens.length) return false;
-  return tokens.every((token) => CHORD_TOKEN_RE.test(token));
+  return tokens.every((token) => isChordToken(token));
 }
 
 function isPerformanceNote(text) {
@@ -255,7 +289,7 @@ function isPerformanceNote(text) {
 
 function cleanLyricLine(text) {
   if (isChordOnly(text)) return "";
-  let value = text.trim()
+  let value = normalizeAccidentals(text).trim()
     .replace(/\(([^)]*)\)/g, (full, note) => isPerformanceNote(note) ? ' ' : full)
     .replace(/[↗↘↙↖]/g, '')
     .replace(/[↳→].*$/, '')
@@ -268,18 +302,24 @@ function cleanLyricLine(text) {
   let chordCount = 0;
   while (tokens.length) {
     const token = tokens[0].replace(/^[([{]+|[\])},.]+$/g, "");
-    if (!CHORD_TOKEN_RE.test(token)) break;
+    // Sheets sometimes type chords in lowercase ("Em  d"), but a line starting with "a" is sung.
+    if (!isChordToken(token) || token === 'a') break;
     tokens.shift();
     chordCount += 1;
   }
   const firstSourceToken = value.split(/\s+/)[0] || "";
+  // A lone "A" is a chord only when it stands further from the lyric than the line's
+  // usual word spacing; PDF text puts the same wide gap between every word.
+  const gaps = value.match(/\s+/g) || [];
+  const usualGap = gaps.length > 1 ? Math.min(...gaps.slice(1).map((gap) => gap.length)) : 1;
+  const chordPrefix = gaps.length > 0 && gaps[0].length >= 2 && gaps[0].length > usualGap;
   const ambiguousArticle = chordCount === 1
     && /^[A-G]$/.test(firstSourceToken)
-    && !/^[A-G]\s{2,}/.test(value);
+    && !chordPrefix;
   if (chordCount && isPerformanceNote(tokens.join(' '))) return '';
   if (chordCount && tokens.length && !ambiguousArticle) value = tokens.join(" ").trim();
   if (isPerformanceNote(value) || isChordOnly(value)) return '';
-  return value.replace(/([a-z])\s+-\s+([a-z])/gi, '$1$2').trim();
+  return value.replace(/([a-z])\s+-\s+([a-z])/gi, '$1$2').replace(/\s+/g, ' ').trim();
 }
 
 function previousBlankCount(paragraphs, index) {
@@ -300,27 +340,50 @@ function findSongStarts(paragraphs) {
   const first = paragraphs.findIndex((paragraph) => paragraph.trim());
   if (first < 0) return [];
   const starts = [first];
+  // Tracks the song being read, so an "Intro" label can mark the next title
+  // when a PDF has no blank lines between songs.
+  const expectsLaterIntro = (sequence) => Boolean(sequence?.slice(1).includes('intro'));
+  let song = { hasSection: false, hasIntro: false, laterIntro: expectsLaterIntro(cleanTitle(paragraphs[first]).sequence) };
+  const startSong = (index, title) => {
+    starts.push(index);
+    song = { hasSection: false, hasIntro: false, laterIntro: expectsLaterIntro(cleanTitle(title).sequence) };
+  };
 
   for (let index = first + 1; index < paragraphs.length; index += 1) {
     const text = paragraphs[index].trim();
     if (!text) continue;
     if (text.startsWith("*")) {
-      starts.push(index);
+      startSong(index, text);
       continue;
     }
-    if (parseSectionLabel(text) || parseSequenceText(text) || isChordOnly(text)) continue;
+    const label = parseSectionLabel(text);
+    if (label) {
+      song.hasSection = true;
+      if (label.base === 'intro') song.hasIntro = true;
+      continue;
+    }
+    const sequence = parseSequenceText(text);
+    if (sequence) {
+      if (expectsLaterIntro(sequence)) song.laterIntro = true;
+      continue;
+    }
+    if (isChordOnly(text)) continue;
     if (isPerformanceNote(text)) continue;
     const after = nextNonBlank(paragraphs, index, 3);
     const immediatelyHasSequence = after[0] && parseSequenceText(after[0].text);
     const hasEmbeddedSequence = Boolean(cleanTitle(text).sequence);
     const hasKey = Boolean(extractKey(text));
+    const nextLabel = after[0] && parseSectionLabel(after[0].text);
     const looksLikeStandaloneTitle = previousBlankCount(paragraphs, index) >= 1
       && text.length > 3
       && text === text.toUpperCase()
       && !/[\[\]]/.test(text)
       && after[0]
-      && !parseSectionLabel(after[0].text);
-    if (hasKey || hasEmbeddedSequence || immediatelyHasSequence || looksLikeStandaloneTitle || (previousBlankCount(paragraphs, index) >= 2 && after[0] && parseSectionLabel(after[0].text))) starts.push(index);
+      && !nextLabel;
+    const titleBeforeIntro = nextLabel?.base === 'intro'
+      && song.hasSection && !song.hasIntro && !song.laterIntro;
+    if (hasKey || hasEmbeddedSequence || immediatelyHasSequence || looksLikeStandaloneTitle || titleBeforeIntro
+      || (previousBlankCount(paragraphs, index) >= 2 && nextLabel)) startSong(index, text);
   }
 
   return starts;
@@ -376,10 +439,14 @@ function parseSong(paragraphs, start, end, songIndex) {
   const occurrences = [];
   const orphanLyrics = [];
   let currentSection = null;
+  let previousParagraph = -1;
+  let previousLyricParagraph = -2;
 
   for (let index = start + 1; index < end; index += 1) {
     const text = paragraphs[index].trim();
     if (!text) continue;
+    const followsLyric = previousParagraph === previousLyricParagraph;
+    previousParagraph = index;
     const standaloneSequence = parseSequenceText(text);
     if (standaloneSequence) {
       explicitSequence = standaloneSequence;
@@ -399,11 +466,14 @@ function parseSong(paragraphs, start, end, songIndex) {
     }
     const lyricLine = cleanLyricLine(text);
     if (!lyricLine) continue;
-    if (!currentSection) {
-      orphanLyrics.push(lyricLine);
-      continue;
-    }
-    currentSection.lines.push(lyricLine);
+    previousLyricParagraph = index;
+    const lines = currentSection ? currentSection.lines : orphanLyrics;
+    // A PDF can wrap the last word of a long line onto its own line ("solace" / "there.").
+    const wrappedWord = followsLyric && lines.length
+      && /^[a-z][^\s]*[.,!?;:]$/.test(lyricLine)
+      && !/[.,!?;:]$/.test(lines.at(-1));
+    if (wrappedWord) lines[lines.length - 1] += ` ${lyricLine}`;
+    else lines.push(lyricLine);
   }
 
   if (orphanLyrics.length && (!occurrences.length || orphanLyrics.length >= 3)) {
@@ -453,8 +523,13 @@ function parseSong(paragraphs, start, end, songIndex) {
     }
   }
 
+  // Only parts named in the order but never labelled on the sheet are missing;
+  // a labelled part without words (e.g. "[Turnaround]" for "T") is instrumental.
+  const isLabelled = (key) => occurrences.some((occurrence) => occurrence.key === key
+    || occurrence.base === key.replace(/\d+$/, '')
+    || (/^tag\d*$/.test(key) && occurrence.base === 'turnaround'));
   const unresolvedSections = [...new Set(explicitSequence || [])]
-    .filter((key) => !sectionForKey(key, sections)
+    .filter((key) => !sectionForKey(key, sections) && !isLabelled(key)
       && !/^(?:intro|outro|ending|instrumental|interlude|turnaround)\d*$/.test(key))
     .map((key) => {
       const parsed = baseAndNumber(key);
@@ -464,13 +539,19 @@ function parseSong(paragraphs, start, end, songIndex) {
   const defaultSequence = explicitSequence
     ? resolveSequence(explicitSequence, sections, sectionOrder)
     : sectionOrder.map((occurrence) => occurrence.id);
+  // A sung ending written at the bottom of the sheet but left out of the order line is still sung.
+  const lastWritten = sections.find((section) => section.id === sectionOrder.at(-1)?.id);
+  if (explicitSequence && /^(?:ending|outro)$/.test(lastWritten?.base || '')
+    && !explicitSequence.some((key) => /^(?:ending|outro)\d*$/.test(key))) {
+    defaultSequence.push(lastWritten.id);
+  }
   const fallbackSequence = defaultSequence.length ? defaultSequence : sections.map((section) => section.id);
 
   return {
     id: `song-${songIndex}`,
     title: cleanedTitle.title,
     sourceTitle: rawTitle,
-    key: extractKey(rawTitle),
+    key: cleanedTitle.key || extractKey(rawTitle),
     included: true,
     sections,
     unresolvedSections,

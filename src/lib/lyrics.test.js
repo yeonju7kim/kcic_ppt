@@ -141,6 +141,68 @@ describe('lyrics parser', () => {
   });
 });
 
+// Synthetic lines reproduce layouts from recent weekly sheets without storing song lyrics.
+describe('weekly sheet layouts', () => {
+  it('reads a starred repeat label and drops chord lines joined by arrows', () => {
+    const songs = parseSongsFromParagraphs([
+      'Starred Song', '', 'Verse', 'D', 'First line', 'Em7     A       D ↔ Bm, E (for rpt)', 'Last line', '',
+      'Chorus', 'G   A   D', 'Chorus words', '', 'V*', 'G   A   D', 'Last line',
+    ]);
+    expect(sequenceLabels(songs[0])).toEqual(['Verse', 'Chorus', 'Verse alt']);
+    expect(buildLyricsText(songs)).toBe('*Starred Song\nFirst line\nLast line\nChorus words\nLast line');
+  });
+
+  it('does not read a slash chord as an order line or "End in Bb" as lyrics', () => {
+    const songs = parseSongsFromParagraphs([
+      'First Title (F)', 'I-V1-V2-C-T', '[Verse 1]', 'F', 'Opening words', '     C/E', 'More words',
+      '[Verse 2]', 'F', 'Second words', '     C/E', 'Second more', '[Chorus]', 'Chorus words',
+      '[Tag]', 'Tag words', '[Tag] x2', 'End in Bb',
+    ]);
+    expect(songs.map((song) => song.title)).toEqual(['First Title']);
+    expect(sequenceLabels(songs[0])).toEqual(['Verse1', 'Verse2', 'Chorus', 'Tag']);
+    expect(buildLyricsText(songs)).not.toMatch(/End in/);
+  });
+
+  it('splits PDF songs without blank lines and cleans PDF spacing', () => {
+    const songs = parseSongsFromParagraphs([
+      'Hymn One (C) ', 'Verse1 ', 'C   F   C   G ', 'Opening hymn line that runs long and', 'wraps. ',
+      'Second Song ', 'Intro: ', 'G   Em   Am   D   (repeat)', 'Verse: ', 'G   D/F ♯   Em ',
+      'You   are   here   with   me ', 'Chorus: ', 'C ', 'A   song   of   joy ',
+    ]);
+    expect(songs.map((song) => song.title)).toEqual(['Hymn One', 'Second Song']);
+    expect(buildLyricsText(songs)).toBe('*Hymn One\nOpening hymn line that runs long and wraps.\n\n*Second Song\nYou are here with me\nA song of joy');
+  });
+
+  it('keeps a mid-song intro inside the same song', () => {
+    const songs = parseSongsFromParagraphs([
+      'Looping Song (G)', 'I-V1-C-I-V2-C', '[Intro]', '[Verse 1]', 'Verse words', '[Chorus]', 'Chorus words',
+      '[Intro] (loud)', '[Verse 2]', 'Second words',
+    ]);
+    expect(songs).toHaveLength(1);
+  });
+
+  it('reads space-separated orders, keys before an inline order, and lowercase articles', () => {
+    const [song] = parseSongsFromParagraphs([
+      'Spaced Order (C)', 'V1  C  V2  C  Interlude B  B C (quiet)', '[VERSE 1]', 'Verse words',
+      '[CHORUS]', 'C        G', 'a chorus that   sings', '[VERSE 2]', 'Second words', '[INTERLUDE] Am F C G',
+      '[BRIDGE]', 'Bridge words (2x for last bridge and then directly to chorus)',
+    ]);
+    expect(sequenceLabels(song)).toEqual(['Verse1', 'Chorus', 'Verse2', 'Chorus', 'Bridge', 'Bridge', 'Chorus']);
+    expect(song.sections.find((section) => section.label === 'Chorus').lyrics).toBe('a chorus that sings');
+    expect(song.sections.find((section) => section.label === 'Bridge').lyrics).toBe('Bridge words');
+    expect(parseSongsFromParagraphs(['Inline Key (F) V1-C', '[Verse 1]', 'Words', '[Chorus]', 'More'])[0].key).toBe('F');
+  });
+
+  it('treats a labelled turnaround as the tag and keeps an ending left out of the order', () => {
+    const [song] = parseSongsFromParagraphs([
+      'Order Gaps (Key : B)', 'V-C-T-C', '[Verse]', 'Verse words', '[Chorus]', 'Chorus words',
+      '[Turnaround]', 'B / / | E / / |', '[Ending] (quiet)', 'Last words',
+    ]);
+    expect(song.unresolvedSections).toEqual([]);
+    expect(sequenceLabels(song)).toEqual(['Verse', 'Chorus', 'Chorus', 'Ending']);
+  });
+});
+
 describe('sequence and one copy of each part', () => {
   it('writes the full order and each named part once, preserving repeated lines inside a part', () => {
     const songs = parseSongsFromParagraphs([
