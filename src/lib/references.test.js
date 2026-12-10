@@ -15,6 +15,11 @@ describe('extractReferences', () => {
     expect(formatReference(reference)).toBe('시편 23:1-3');
   });
 
+  it('reads a spoken Korean range as one passage', () => {
+    const result = extractReferences('Philippians 4:6–9 / 빌립보서 4장 6절에서 9절 말씀을 함께 읽겠습니다.');
+    expect(result.map((ref) => formatReference(ref, 'en'))).toEqual(['Philippians 4:6-9']);
+  });
+
   it('deduplicates identical references while keeping the first occurrence', () => {
     const result = extractReferences('요 3:16 / John 3:16 / 요한복음 3장 16절');
     expect(result).toHaveLength(1);

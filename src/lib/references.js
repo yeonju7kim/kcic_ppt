@@ -19,7 +19,7 @@ const colonPattern = new RegExp(
 );
 
 const koreanPattern = new RegExp(
-  `(?<book>${aliasPattern})\\.?\\s*(?<chapter>\\d+)\\s*[장편]\\s*(?<start>\\d+)(?:\\s*[-–~]\\s*(?<end>\\d+))?\\s*절`,
+  `(?<book>${aliasPattern})\\.?\\s*(?<chapter>\\d+)\\s*[장편]\\s*(?<start>\\d+)(?:\\s*(?:[-–~]|절\\s*에서)\\s*(?<end>\\d+))?\\s*절`,
   'giu',
 );
 
@@ -36,6 +36,8 @@ export function makeReference(book, chapter, verseStart, verseEnd = verseStart, 
     verseEnd: end,
     englishTranslation: extra.englishTranslation || 'NIV',
     koreanTranslation: extra.koreanTranslation || 'GAE',
+    boldEn: extra.boldEn || '',
+    boldKo: extra.boldKo || '',
   };
 }
 

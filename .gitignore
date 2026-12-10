@@ -6,3 +6,6 @@ dist/
 Thumbs.db
 *.pptx
 !public/**/*.pptx
+# Weekly work files and private notes (this repository is public)
+sermons/
+.claude/

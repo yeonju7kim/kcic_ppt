@@ -28,6 +28,7 @@ import ReferenceCard from './components/ReferenceCard.jsx';
 import { ENGLISH_TRANSLATIONS, KOREAN_TRANSLATIONS } from './data/books.js';
 import { COPY, getLanguage } from './i18n.js';
 import { fetchPassages } from './lib/bible.js';
+import { findMissingPhrases } from './lib/emphasis.js';
 import { isSupportedDocument } from './lib/fileTypes.js';
 import {
   cloneReference,
@@ -302,6 +303,10 @@ export default function App() {
       const passages = await fetchPassages(references, (current, total, reference) => {
         setProgress({ current, total, label: c.loadingBible(formatReference(reference, language)) });
       }, language);
+      const missing = findMissingPhrases(passages);
+      if (missing.length) {
+        throw new Error(c.boldNotFound(missing.map(({ reference, phrase }) => `${formatReference(reference, language)} “${phrase}”`).join(', ')));
+      }
       setProgress({ current: 1, total: 1, label: c.buildingPowerPoint });
       const { generatePresentation } = await import('./lib/presentation.js');
       const createdSlides = await generatePresentation({

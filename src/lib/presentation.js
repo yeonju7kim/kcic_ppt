@@ -1,8 +1,7 @@
 import pptxgen from 'pptxgenjs';
+import { splitByPhrases } from './emphasis.js';
 import { formatReference } from './references.js';
 
-const SLIDE_WIDTH = 13.333;
-const SLIDE_HEIGHT = 7.5;
 const FONT = 'Malgun Gothic';
 let backgroundDataPromise;
 
@@ -23,24 +22,24 @@ function loadBackground(language) {
   return backgroundDataPromise;
 }
 
-function addBackground(slide, background) {
-  slide.addImage({ data: background, x: 0, y: 0, w: SLIDE_WIDTH, h: SLIDE_HEIGHT });
-}
+// The background lives on one slide master so the image is stored once in the file,
+// instead of once per slide (which made multi-slide decks several MB per slide).
+const BACKGROUND_MASTER = 'KCIC_BACKGROUND';
 
-function addTitleSlide(presentation, background, options) {
-  const slide = presentation.addSlide();
-  addBackground(slide, background);
+function addTitleSlide(presentation, options) {
+  const slide = presentation.addSlide({ masterName: BACKGROUND_MASTER });
   const common = { x: 1.14, w: 11.05, margin: 0, align: 'center', color: '172D2B', fontFace: FONT };
-  slide.addText(options.titleEn || '', { ...common, y: 2.32, h: 0.56, fontSize: 30, bold: true, fit: 'shrink' });
-  slide.addText(`(${formatReference(options.mainReference, 'en')})`, { ...common, y: 2.88, h: 0.48, fontSize: 24, bold: true, fit: 'shrink' });
-  slide.addText(options.titleKo || '', { ...common, y: 3.54, h: 0.58, fontSize: 27, fit: 'shrink' });
-  slide.addText(`(${formatReference(options.mainReference, 'ko')})`, { ...common, y: 4.12, h: 0.48, fontSize: 23, fit: 'shrink' });
+  slide.addText(options.titleEn || '', { ...common, y: 2.32, h: 0.56, fontSize: 34, bold: true, fit: 'shrink' });
+  slide.addText(`(${formatReference(options.mainReference, 'en')})`, { ...common, y: 2.88, h: 0.48, fontSize: 28, bold: true, fit: 'shrink' });
+  slide.addText(options.titleKo || '', { ...common, y: 3.54, h: 0.58, fontSize: 31, fit: 'shrink' });
+  slide.addText(`(${formatReference(options.mainReference, 'ko')})`, { ...common, y: 4.12, h: 0.48, fontSize: 27, fit: 'shrink' });
 }
 
-function addVerseText(slide, verse, x, y, w, h) {
+function addVerseText(slide, verse, boldPhrases, x, y, w, h) {
   slide.addText([
     { text: String(verse.number), options: { superscript: true } },
-    { text: ` ${verse.text}` },
+    { text: ' ' },
+    ...splitByPhrases(verse.text, boldPhrases).map(({ text, bold }) => ({ text, options: { bold } })),
   ], {
     x,
     y,
@@ -48,7 +47,7 @@ function addVerseText(slide, verse, x, y, w, h) {
     h,
     margin: 0,
     fontFace: FONT,
-    fontSize: 24,
+    fontSize: 26,
     color: '172D2B',
     breakLine: false,
     valign: 'top',
@@ -57,9 +56,8 @@ function addVerseText(slide, verse, x, y, w, h) {
   });
 }
 
-function addVerseSlide(presentation, background, reference, englishVerse, koreanVerse) {
-  const slide = presentation.addSlide();
-  addBackground(slide, background);
+function addVerseSlide(presentation, reference, englishVerse, koreanVerse) {
+  const slide = presentation.addSlide({ masterName: BACKGROUND_MASTER });
   slide.addShape(presentation.ShapeType.rect, {
     x: 0,
     y: 5.604,
@@ -81,22 +79,21 @@ function addVerseSlide(presentation, background, reference, englishVerse, korean
     ...textOptions,
     y: 0.42,
     h: 0.46,
-    fontSize: 24,
+    fontSize: 26,
     bold: true,
   });
-  addVerseText(slide, englishVerse, 0.405, 0.98, 12.1, 1.9);
+  addVerseText(slide, englishVerse, reference.boldEn, 0.405, 0.98, 12.1, 1.9);
   slide.addText(formatReference(reference, 'ko'), {
     ...textOptions,
     y: 3.28,
     h: 0.46,
-    fontSize: 24,
+    fontSize: 26,
     bold: true,
   });
-  addVerseText(slide, koreanVerse, 0.405, 3.84, 12.1, 2.04);
+  addVerseText(slide, koreanVerse, reference.boldKo, 0.405, 3.84, 12.1, 2.04);
 }
 
-export async function generatePresentation({ passages, titleEn, titleKo, mainReference, fileName, language = 'en' }) {
-  const background = await loadBackground(language);
+export function buildPresentation({ background, passages, titleEn, titleKo, mainReference, language = 'en' }) {
   const presentation = new pptxgen();
   presentation.layout = 'LAYOUT_WIDE';
   presentation.author = 'KCIC';
@@ -109,22 +106,28 @@ export async function generatePresentation({ passages, titleEn, titleKo, mainRef
     bodyFontFace: FONT,
     lang: 'ko-KR',
   };
+  presentation.defineSlideMaster({ title: BACKGROUND_MASTER, background: { data: background } });
 
   if ((titleEn || '').trim() || (titleKo || '').trim()) {
-    addTitleSlide(presentation, background, { titleEn, titleKo, mainReference });
+    addTitleSlide(presentation, { titleEn, titleKo, mainReference });
   }
 
   for (const passage of passages) {
     for (let index = 0; index < passage.english.length; index += 1) {
       addVerseSlide(
         presentation,
-        background,
         passage.reference,
         passage.english[index],
         passage.korean[index],
       );
     }
   }
+  return presentation;
+}
+
+export async function generatePresentation({ passages, titleEn, titleKo, mainReference, fileName, language = 'en' }) {
+  const background = await loadBackground(language);
+  const presentation = buildPresentation({ background, passages, titleEn, titleKo, mainReference, language });
 
   const safeName = (fileName || (language === 'ko' ? 'KCIC_말씀_슬라이드' : 'KCIC_Scripture_Slides'))
     .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')

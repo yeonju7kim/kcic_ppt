@@ -95,6 +95,17 @@ export default function ReferenceCard({
           </label>
         </div>
 
+        <div className="bold-fields" onClick={(event) => event.stopPropagation()}>
+          <label>
+            <span>{copy.boldEn}</span>
+            <input value={reference.boldEn || ''} onChange={(event) => onUpdate({ ...reference, boldEn: event.target.value })} placeholder={copy.boldPlaceholder} />
+          </label>
+          <label>
+            <span>{copy.boldKo}</span>
+            <input value={reference.boldKo || ''} onChange={(event) => onUpdate({ ...reference, boldKo: event.target.value })} placeholder={copy.boldPlaceholder} />
+          </label>
+        </div>
+
         <div className="card-actions" onClick={(event) => event.stopPropagation()}>
           <button type="button" onClick={onCopy} title={copy.copyTitle}><Copy size={15} /> {copy.copy}</button>
           <button type="button" onClick={onDuplicate} title={copy.duplicateTitle}><CopyPlus size={15} /> {copy.duplicate}</button>
